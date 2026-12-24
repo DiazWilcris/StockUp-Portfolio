@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../StockUp.Application/StockUp.Application.csproj" />
+    <ProjectReference Include="../../shared/StockUp.Sqlite.Windows/StockUp.Sqlite.Windows.csproj" />
+    <Using Include="StockUp.Application" />
+    <Using Include="StockUp.Contracts" />
+    <Using Include="StockUp.Domain" />
+    <Using Include="StockUp.Persistence" />
+  </ItemGroup>
+</Project>

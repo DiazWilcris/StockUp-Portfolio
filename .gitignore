@@ -1,0 +1,54 @@
+# IDE, compilation and local diagnostics
+.vs/
+.idea/
+.vscode/
+[Bb]in/
+[Oo]bj/
+TestResults/
+artifacts/
+*.user
+*.suo
+*.log
+*.binlog
+Thumbs.db
+.DS_Store
+
+# Historical lab runs and legacy build directories at the repository root
+/evidencia/
+/StockUp.App/
+/StockUp.Checks/
+/StockUp.MigrationProbe.Android/
+
+# Local databases, backups and distributable builds
+*.db
+*.db-*
+*.db3
+*.db3-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.stockbackup
+*.bak
+*.apk
+*.aab
+*.msix
+*.msixbundle
+
+# Generated session files, local configuration and signing material
+identidades.json
+sync-lab.txt
+puerto.txt
+secrets.json
+credentials.json
+.env
+.env.*
+appsettings.Local.json
+appsettings.*.Local.json
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.snk
+*.pem
+*.key
