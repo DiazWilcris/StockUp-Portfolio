@@ -1,0 +1,24 @@
+<span class="product-mark @Style" aria-hidden="true"><span>@Letters</span></span>
+
+@code {
+    [Parameter, EditorRequired] public string Sku { get; set; } = "";
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+
+    private string Style => Sku switch
+    {
+        "000125" => "mark-coffee",
+        "000126" => "mark-rice",
+        "000127" => "mark-cable",
+        "000128" => "mark-soap",
+        _ => "mark-other"
+    };
+
+    private string Letters => Sku switch
+    {
+        "000125" => "CF",
+        "000126" => "AR",
+        "000127" => "↔",
+        "000128" => "JM",
+        _ => string.Concat(Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(word => char.ToUpperInvariant(word[0])))
+    };
+}

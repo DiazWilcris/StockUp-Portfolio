@@ -1,0 +1,1417 @@
+@using Microsoft.Maui.Networking
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@inject InventoryStore Store
+@inject SyncLabSession SyncLab
+@inject IJSRuntime Browser
+@implements IDisposable
+
+<div class="app-frame @(_darkAppearance ? "appearance-night" : "") @(InOverview ? "overview-workspace" : "") @(OverviewDetail ? "overview-detail-open" : "")">
+    <aside class="rail">
+        <div class="brand"><span class="brand-icon" aria-hidden="true"><span></span></span><strong>Stock<span>Up</span></strong></div>
+        <nav class="primary-nav" aria-label="Navegación principal">
+            @foreach (var item in Navigation)
+            {
+                @if (item.Page == Page.Move && !CanRecordStock) { continue; }
+                <button type="button" class="nav-item @(ActivePage(item.Page) ? "selected" : "")"
+                        aria-current="@(ActivePage(item.Page) ? "page" : null)" @onclick="() => Go(item.Page)">
+                    <span class="nav-icon @item.Icon" aria-hidden="true"></span><span>@item.Label</span>
+                </button>
+            }
+            @if (!CanRecordStock)
+            {
+                <button type="button" class="nav-item mobile-history @(ActivePage(Page.History) ? "selected" : "")"
+                        aria-current="@(ActivePage(Page.History) ? "page" : null)" @onclick="() => Go(Page.History)">
+                    <span class="nav-icon icon-time" aria-hidden="true"></span><span>Historial</span>
+                </button>
+            }
+        </nav>
+        <nav class="secondary-nav" aria-label="Gestión del inventario">
+            @WorkspaceLinks(false)
+        </nav>
+    </aside>
+
+    <main class="work-area">
+        <header class="page-header @(InOverview ? "dashboard-toolbar" : "")">
+            <div class="page-title">
+                @if (!InOverview && _page is (Page.Detail or Page.Editor))
+                {
+                    <button class="text-button back" @onclick="() => Go(Page.Catalog)">‹ Productos</button>
+                }
+                <h1 tabindex="-1" @ref="_heading">@(_page == Page.Start ? "Panel de inventario" : Title)</h1>
+            </div>
+            @if (_page == Page.Start && _loadError is null)
+            {
+                <label class="search dashboard-search"><span class="search-icon" aria-hidden="true"></span><span class="sr-only">Buscar en el inventario por nombre o SKU</span><input type="search" placeholder="Buscar producto o SKU" @bind="_overviewSearch" @bind:event="oninput" @bind:after="CloseFilteredOverviewDetail" /></label>
+            }
+            <div class="toolbar-actions">
+                <button type="button" class="connection @(_network == NetworkAccess.Internet ? "network-online" : "network-unavailable")"
+                        @onclick="() => Go(Page.Sync)" title="@NetworkLabel" aria-label="@($"Estado de red: {NetworkLabel}. Ver sincronización")">
+                    <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8"
+                         stroke-linecap="round" aria-hidden="true" focusable="false">
+                        <path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0" />
+                        <circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" />
+                        @if (_network != NetworkAccess.Internet)
+                        {
+                            <path class="network-slash-halo" d="M3.5 3.5l17 17" />
+                            <path class="network-slash" d="M3.5 3.5l17 17" />
+                        }
+                    </svg>
+                </button>
+                <button type="button" class="workspace-menu-trigger" aria-haspopup="dialog" aria-controls="stockup-menu" @onclick="OpenWorkspaceMenuAsync">
+                    <span class="nav-icon icon-menu" aria-hidden="true"></span><span>Menú</span>
+                </button>
+            </div>
+        </header>
+
+        @if (_loadError is not null)
+        {
+            <div class="notice error" role="alert">@_loadError</div>
+            <button class="secondary" @onclick="Load">Reintentar lectura</button>
+        }
+        else
+        {
+            @switch (_page)
+            {
+                case Page.Start:
+                case Page.Detail when _detailFromOverview:
+                    var categoryCounts = ActiveCategories.ToArray();
+                    var matches = OverviewMatches.ToArray();
+                    var visibleProducts = matches.Take(5).ToArray();
+                    var daily = LocalMovementTotals(DateTime.Today);
+                    <section class="inventory-summary" aria-label="Resumen local">
+                        <article class="summary-card summary-hero">
+                            <div class="hero-copy"><h2>Productos activos</h2><strong data-overview-count="active">@ActiveCount</strong></div>
+                            <WarehouseIllustration />
+                        </article>
+                        <article class="summary-card">
+                            <h2>Alertas de stock</h2>
+                            <dl class="summary-pair summary-alerts">
+                                <div><dt>Stock bajo</dt><dd data-overview-count="low">@LowCount</dd></div>
+                                <div><dt>Agotados</dt><dd data-overview-count="empty">@EmptyCount</dd></div>
+                            </dl>
+                        </article>
+                        <button class="summary-card summary-link summary-sync" type="button" @onclick="() => Go(Page.Sync)" aria-label="@($"Movimientos locales. {PendingCount} pendientes de sincronizar. {HeldCount} retenidos. Ver sincronización")">
+                            <span class="summary-card-title">Sincronización</span>
+                            <span class="summary-note"><strong>@PendingCount</strong> pendientes @if (HeldCount > 0) { <span>· @HeldCount retenidos</span> }</span>
+                        </button>
+                    </section>
+                    <div class="dashboard-grid">
+                        <section class="dashboard-panel dashboard-stock" aria-labelledby="dashboard-stock-title">
+                            <div class="dashboard-panel-heading stock-heading">
+                                <h2 id="dashboard-stock-title" tabindex="-1" @ref="_overviewStockHeading">Inventario</h2>
+                                <button type="button" class="text-button overview-alert-button" aria-pressed="@Pressed(_overviewFilter == StockFilter.Attention)"
+                                        @onclick="ShowStockAlerts">Ver alertas</button>
+                            </div>
+                            <div class="dashboard-filters" role="group" aria-label="Filtrar el resumen por existencias">
+                                <button type="button" aria-pressed="@Pressed(_overviewFilter == StockFilter.All)" @onclick="() => SetOverviewFilter(StockFilter.All)">Todos (@ActiveCount)</button>
+                                <button type="button" aria-pressed="@Pressed(_overviewFilter == StockFilter.Low)" @onclick="() => SetOverviewFilter(StockFilter.Low)">Stock bajo (@LowCount)</button>
+                                <button type="button" aria-pressed="@Pressed(_overviewFilter == StockFilter.Empty)" @onclick="() => SetOverviewFilter(StockFilter.Empty)">Agotados (@EmptyCount)</button>
+                            </div>
+                            @OverviewInventory(visibleProducts)
+                            <div class="dashboard-panel-footer inventory-footer">
+                                <span role="status">@(matches.Length > visibleProducts.Length ? $"{visibleProducts.Length} de {matches.Length} productos" : matches.Length == 1 ? "1 producto" : $"{matches.Length} productos")</span>
+                                <button class="text-button" @onclick="OpenOverviewCatalog">Ver catálogo <span class="chevron" aria-hidden="true"></span></button>
+                            </div>
+                        </section>
+                        <div class="dashboard-aside">
+                            @if (OverviewDetail && SelectedRow is { } selected)
+                            {
+                                <section id="overview-detail" class="dashboard-panel overview-detail" aria-labelledby="overview-product-name" @onkeydown="HandleOverviewKeys">
+                                    <div class="dashboard-panel-heading">
+                                        <h2 id="overview-product-name" tabindex="-1" @ref="_overviewDetailHeading">@selected.Product.Name</h2>
+                                        <button type="button" class="text-button" @onclick="BackFromProduct">Cerrar ficha</button>
+                                    </div>
+                                    <p class="overview-product-meta">SKU @selected.Product.Sku · @selected.Product.Category</p>
+                                    <div class="overview-balance">@StockFigures(selected)</div>
+                                    <span class="overview-status @StockClass(selected)">@StockName(selected)</span>
+                                    <dl class="overview-detail-facts">
+                                        <div><dt>Mínimo</dt><dd>@Quantity(selected.Product.Minimum, selected.Product.Unit.Symbol)</dd></div>
+                                        <div><dt>Precio de venta</dt><dd>@Money(selected.Product.Price)</dd></div>
+                                    </dl>
+                                    @if (CanRecordStock)
+                                    {
+                                        <div class="overview-detail-actions">
+                                            <button class="secondary" type="button" @onclick="() => OpenMovement(MovementKind.Entry, selected.Product.Sku)">Entrada</button>
+                                            <button class="primary" type="button" @onclick="() => OpenMovement(MovementKind.Exit, selected.Product.Sku)">Salida</button>
+                                        </div>
+                                    }
+                                    <div class="overview-detail-links">
+                                        <button class="text-button" type="button" @onclick="() => OpenHistory(selected.Product.Sku)">Ver historial</button>
+                                        @if (CanEditStockProducts) { <button class="text-button" type="button" @onclick="() => OpenEditor(selected.Product)">Editar producto</button> }
+                                    </div>
+                                </section>
+                            }
+                            else
+                            {
+                                <details class="dashboard-panel dashboard-activity">
+                                    <summary class="section-disclosure">Actividad</summary>
+                                    <dl class="summary-pair daily-counts">
+                                        <div><dt>Entradas</dt><dd data-overview-count="entries">@daily.Entries</dd></div>
+                                        <div><dt>Salidas</dt><dd data-overview-count="exits">@daily.Exits</dd></div>
+                                    </dl>
+                                    <p class="subtle daily-clock">Hora local del dispositivo</p>
+                                    @if (_movements.Count == 0)
+                                    {
+                                        <p class="empty">Aún no hay movimientos registrados.</p>
+                                    }
+                                    else
+                                    {
+                                        <ul class="activity-list">
+                                            @foreach (var row in Movements.Take(3))
+                                            {
+                                                <li @key="row.Movement.Id">
+                                                    <div class="activity-event"><strong>@row.Product.Name</strong><span>@SignedAmount(row) · @MovementName(row) · @MovementStatus(row).Label</span></div>
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                    <div class="dashboard-panel-footer"><button class="text-button" @onclick="() => OpenHistory()">Ver historial</button></div>
+                                </details>
+                                <details class="dashboard-panel category-panel">
+                                    <summary class="section-disclosure">Categorías</summary>
+                                    @if (categoryCounts.Length == 0)
+                                    {
+                                        <p class="empty">Todavía no hay productos activos.</p>
+                                    }
+                                    else
+                                    {
+                                        <ul class="category-list">
+                                            @foreach (var category in categoryCounts.Take(3))
+                                            {
+                                                <li @key="category.Name"><span>@category.Name</span><span class="category-track" aria-hidden="true"><span style="@CategoryBarWidth(category.Count, ActiveCount)"></span></span><strong>@category.Count</strong></li>
+                                            }
+                                        </ul>
+                                    }
+                                </details>
+                            }
+                        </div>
+                    </div>
+                    break;
+                case Page.Catalog:
+                    var catalogResults = CatalogMatches.ToArray();
+                    <div class="catalog-tools">
+                        <label class="search catalog-search"><span class="search-icon" aria-hidden="true"></span><span class="sr-only">Buscar por nombre o SKU</span><input id="catalog-search" type="search" placeholder="Buscar por nombre o SKU" @bind="_search" @bind:event="oninput" /></label>
+                        <details class="catalog-filter-options">
+                            <summary class="section-disclosure">Filtros @if (CatalogFilterCount > 0) { <span class="subtle">· @CatalogFilterCount</span> }</summary>
+                            <div class="filters">
+                                <select id="catalog-category" aria-label="Categoría" @bind="_category">
+                                    <option value="">Todas las categorías</option>
+                                    @foreach (var category in Categories) { <option value="@category">@category</option> }
+                                </select>
+                                <select id="catalog-stock" aria-label="Estado de existencias" @bind="_stockFilter">
+                                    <option value="@StockFilter.All">Activos</option>
+                                    <option value="@StockFilter.Low">Stock bajo</option>
+                                    <option value="@StockFilter.Empty">Agotados</option>
+                                    <option value="@StockFilter.Attention">Alertas de existencias</option>
+                                    <option value="@StockFilter.Available">Disponibles</option>
+                                    <option value="@StockFilter.Inactive">Inactivos</option>
+                                </select>
+                            </div>
+                        </details>
+                        <div class="actions">
+                            @if (CanImportInitialInventory) { <button class="secondary" aria-label="Importar inventario inicial" @onclick="() => Go(Page.InitialInventory)">Importar</button> }
+                            @if (CanEditStockProducts) { <button class="primary new-button" @onclick="() => OpenEditor()">Nuevo producto</button> }
+                        </div>
+                    </div>
+                    <section aria-label="Resultados de productos">
+                        <div class="section-title catalog-results">
+                            <p class="subtle catalog-result-count" role="status" aria-atomic="true">@catalogResults.Length @(catalogResults.Length == 1 ? "producto" : "productos")</p>
+                            @if (HasFilters) { <button type="button" class="text-button" @onclick="ClearFilters">Limpiar filtros</button> }
+                        </div>
+                        @if (catalogResults.Length > 0)
+                        {
+                            @CatalogList(catalogResults)
+                        }
+                        else
+                        {
+                            <p class="empty list-frame">@(_catalog.Count == 0 ? "El catálogo aún no tiene productos." :
+                                _stockFilter == StockFilter.Attention && string.IsNullOrWhiteSpace(_search) && _category.Length == 0
+                                    ? "No hay alertas de existencias activas." :
+                                HasFilters ? "No hay productos que coincidan con estos filtros." : "No hay productos activos.")</p>
+                        }
+                    </section>
+                    break;
+                case Page.InitialInventory when CanImportInitialInventory:
+                    @InitialInventoryPanel()
+                    break;
+                case Page.Detail:
+                    @if (SelectedRow is { } detail)
+                    {
+                        <section class="workspace-card">
+                            <div class="detail-heading"><ProductMark Sku="@detail.Product.Sku" Name="@detail.Product.Name" /><div><span class="subtle">SKU @detail.Product.Sku</span><h2>@detail.Product.Name</h2></div><span class="state-pill @StockClass(detail)">@StockName(detail)</span></div>
+                            <dl class="detail-grid">
+                                <div><dt>Saldo local estimado</dt><dd data-stock="local">@Quantity(detail.View.Balance, detail.Product.Unit.Symbol)</dd></div>
+                                @ConfirmedStockFact(detail)
+                                <div><dt>Precio de venta</dt><dd>@Money(detail.Product.Price)</dd></div>
+                                <div><dt>Categoría</dt><dd>@detail.Product.Category</dd></div>
+                                <div><dt>Mínimo</dt><dd>@Amount(detail.Product.Minimum) @UnitName(detail.Product.Unit.Symbol)</dd></div>
+                            </dl>
+                            @LocalStockAlert(detail)
+                            <div class="actions">
+                                @if (detail.Product.Active && CanRecordStock)
+                                {
+                                    <button class="primary" @onclick="() => OpenMovement(MovementKind.Entry, detail.Product.Sku)">Entrada</button>
+                                    <button class="secondary" @onclick="() => OpenMovement(MovementKind.Exit, detail.Product.Sku)">Salida</button>
+                                }
+                                @if (CanEditStockProducts) { <button class="secondary" @onclick="() => OpenEditor(detail.Product)">Editar producto</button> }
+                                <button class="text-button" @onclick="() => OpenHistory(detail.Product.Sku)">Ver historial</button>
+                            </div>
+                        </section>
+                        <details class="catalog-activity">
+                            <summary class="section-disclosure">Actividad del producto</summary>
+                            @MovementList(Movements.Where(m => m.Product.Sku == detail.Product.Sku).Take(5), false)
+                        </details>
+                    }
+                    break;
+                case Page.Editor:
+                    <form class="workspace-card form-flow" @onsubmit="SaveProduct" @onsubmit:preventDefault>
+                        <div class="fields">
+                            <label>Nombre <input @bind="_editName" maxlength="80" required /></label>
+                            <label>Categoría <input @bind="_editCategory" maxlength="45" required /></label>
+                            <label>SKU <input @bind="_editSku" maxlength="24" disabled="@(_automaticSku || _editingSku is not null)" /></label>
+                            @if (_editingSku is null)
+                            {
+                                <label class="check"><input type="checkbox" @bind="_automaticSku" /> Generar SKU automáticamente</label>
+                            }
+                            <label>Precio de venta (DOP) <input @bind="_editPrice" inputmode="decimal" required disabled="@(_editingSku is not null && !CanChangePriceOrStatus)" /></label>
+                            <label>Unidad <select @bind="_editUnit" disabled="@(EditorHasHistory || EditorHasSharedSku)">@foreach (var unit in InventoryStore.CatalogUnits) { <option value="@unit.Symbol">@UnitName(unit.Symbol)</option> }</select></label>
+                            <label>Mínimo de existencias <input @bind="_editMinimum" inputmode="decimal" required /></label>
+                            @if (_editingSku is not null)
+                            {
+                                <label class="check"><input type="checkbox" @bind="_editActive" disabled="@(!CanChangePriceOrStatus)" /> Producto activo</label>
+                            }
+                        </div>
+                        @if (EditorHasSharedSku) { <p class="subtle">La unidad se conserva en los productos del catálogo compartido.</p> }
+                        else if (EditorHasHistory) { <p class="subtle">La unidad se conserva porque el producto tiene movimientos.</p> }
+                        <div class="actions"><button class="primary" type="submit" disabled="@_busy">Guardar producto</button><button class="secondary" type="button" @onclick="() => Go(Page.Catalog)">Cancelar</button></div>
+                        @Feedback()
+                    </form>
+                    break;
+                case Page.Move:
+                    var projectedBalance = Projected;
+                    <div class="move-layout @(IsExit ? "exit-layout" : "")">
+                        <form class="workspace-card form-flow" @onsubmit="SaveMovement" @onsubmit:preventDefault>
+                            <div class="segments" aria-label="Tipo de movimiento">
+                                <button type="button" disabled="@_busy" aria-pressed="@Pressed(_kind == MovementKind.Entry)" @onclick="() => ChangeKind(MovementKind.Entry)">↓ Entrada</button>
+                                <button type="button" disabled="@_busy" aria-pressed="@Pressed(_kind == MovementKind.Exit)" @onclick="() => ChangeKind(MovementKind.Exit)">↑ Salida</button>
+                            </div>
+                            @if (IsExit && _pendingOnlineExit is not null)
+                            {
+                                <div class="notice warning" role="status">Salida sin confirmar. Reintenta con la misma cuenta al recuperar la conexión.</div>
+                                <button class="primary save" type="submit" disabled="@_busy">Reintentar confirmación</button>
+                            }
+                            else
+                            {
+                            @if (IsExit && _savedExit is { } savedExit && SelectedRow is { } savedProduct)
+                            {
+                                var confirmation = _syncReceipts.GetValueOrDefault(Guid.Parse(savedExit.Id))?.Acknowledgement.Result;
+                                <section class="exit-receipt @(savedExit.Held ? "exit-retained" : "")" tabindex="-1" @ref="_exitReceipt" aria-labelledby="exit-receipt-title" aria-describedby="exit-receipt-result">
+                                    <h2 id="exit-receipt-title">@(confirmation?.Decision == SyncDecision.Applied ? "Salida confirmada" : "Salida guardada en este dispositivo")</h2>
+                                    <p><strong>@Quantity(InventoryStore.Amount(savedProduct.Product, savedExit), savedExit.Unit?.Symbol ?? savedProduct.Product.Unit.Symbol)</strong> · @savedProduct.Product.Name</p>
+                                    <p id="exit-receipt-result">@(confirmation is { Decision: SyncDecision.Applied, BalanceAfter: long confirmed }
+                                        ? $"Saldo confirmado después de la salida: {Quantity(InventoryStore.Amount(savedProduct.Product, confirmed), savedProduct.Product.Unit.Symbol)}."
+                                        : savedExit.Held ? "Retenida para revisión. El saldo local se conserva." : "Pendiente de sincronizar.")</p>
+                                    @LocalStockAlert(savedProduct)
+                                    <button type="button" class="text-button" @onclick="@(() => OpenHistory(savedProduct.Product.Sku, confirmation is not null ? "" : savedExit.Held ? "held" : "pending"))">Ver en historial</button>
+                                </section>
+                            }
+                            <label for="product">Producto</label>
+                            <select id="product" disabled="@_busy" value="@_selectedSku" @onchange="ChangeMoveProduct">
+                                @foreach (var row in _catalog.Where(row => row.Product.Active)) { <option value="@row.Product.Sku">@row.Product.Name · @row.Product.Sku</option> }
+                            </select>
+                            @if (SelectedRow is { } target && target.Product.Active)
+                            {
+                                @if (IsExit)
+                                {
+                                    <dl class="exit-balances">
+                                        <div><dt>Saldo local estimado</dt><dd data-stock="local">@Quantity(target.View.Balance, target.Product.Unit.Symbol)</dd></div>
+                                        @ConfirmedStockFact(target)
+                                        <div><dt>Mínimo</dt><dd>@Quantity(target.Product.Minimum, target.Product.Unit.Symbol)</dd></div>
+                                    </dl>
+                                }
+                                <label for="quantity">Cantidad (@UnitName(target.Product.Unit.Symbol))</label>
+                                <input id="quantity" inputmode="@(target.Product.Precision == 0 ? "numeric" : "decimal")"
+                                       maxlength="16" autocomplete="off" disabled="@_busy" aria-invalid="@Pressed(_quantityError is not null)"
+                                       aria-describedby="@(_quantityError is null ? "quantity-hint" : "quantity-hint quantity-error")"
+                                       @ref="_quantityInput" @bind="_quantity" @bind:event="oninput" @bind:after="OnQuantityEdited" />
+                                <p id="quantity-hint" class="subtle">@(target.Product.Precision == 0 ? "Usa cantidades enteras." : $"Hasta {target.Product.Precision} decimales.")</p>
+                                @if (_quantityError is not null)
+                                {
+                                    <p id="quantity-error" class="notice error" role="alert">@_quantityError</p>
+                                }
+                                @if (IsExit)
+                                {
+                                    <div class="exit-review" role="status">
+                                        @if (projectedBalance is < 0)
+                                        {
+                                            <p class="notice warning"><strong>Saldo local insuficiente.</strong> @(SyncLab.Enabled
+                                                ? "Con conexión, se verifica el saldo confirmado. Sin conexión, la salida queda para revisión."
+                                                : "Si la entrega ya ocurrió, guarda la salida para revisión. El saldo local se conserva.")</p>
+                                        }
+                                        else if (projectedBalance is decimal balance)
+                                        {
+                                            <p><span>Saldo local previsto</span> <strong>@Quantity(balance, target.Product.Unit.Symbol)</strong></p>
+                                            @if (StockStatus(target.Product, balance) == StockState.Empty)
+                                            {
+                                                <p class="notice warning">La salida dejaría el producto agotado.</p>
+                                            }
+                                            else if (StockStatus(target.Product, balance) == StockState.Low)
+                                            {
+                                                <p class="notice warning">El saldo previsto queda en el mínimo o por debajo.</p>
+                                            }
+                                        }
+                                    </div>
+                                }
+                                <details class="exit-note">
+                                    <summary>Añadir observación</summary>
+                                    <label for="exit-observation" class="sr-only">Observación del movimiento</label>
+                                    <textarea id="exit-observation" rows="2" maxlength="180" disabled="@_busy" @bind="_note" @bind:event="oninput"></textarea>
+                                </details>
+                                <div class="movement-submit">
+                                    @if (IsExit && projectedBalance is < 0)
+                                    {
+                                        <button type="button" class="secondary" @onclick="FocusQuantity">Corregir cantidad</button>
+                                    }
+                                    <button class="primary save" type="submit" disabled="@(_busy || string.IsNullOrWhiteSpace(_quantity))">
+                                        @(projectedBalance is < 0 && !SyncLab.Enabled ? "Guardar para revisión" : IsExit ? "Registrar salida" : "Registrar entrada")
+                                    </button>
+                                </div>
+                            }
+                            else { <p class="notice warning">Agrega o activa un producto para registrar un movimiento.</p> }
+                            }
+                            @Feedback()
+                        </form>
+                        @if (!IsExit && SelectedRow is { } movementProduct)
+                        {
+                            <aside class="workspace-card balance-card">
+                                <div class="detail-heading"><ProductMark Sku="@movementProduct.Product.Sku" Name="@movementProduct.Product.Name" /><div><span class="subtle">SKU @movementProduct.Product.Sku</span><h2>@movementProduct.Product.Name</h2></div></div>
+                                <dl>
+                                    <div><dt>Saldo local estimado</dt><dd data-stock="local">@Quantity(movementProduct.View.Balance, movementProduct.Product.Unit.Symbol)</dd></div>
+                                    @ConfirmedStockFact(movementProduct)
+                                    @if (projectedBalance is decimal projected && projected >= 0)
+                                    {
+                                        <div class="projected"><dt>Saldo local previsto</dt><dd>@Amount(projected) @UnitName(movementProduct.Product.Unit.Symbol)</dd></div>
+                                    }
+                                    <div><dt>Mínimo</dt><dd>@Amount(movementProduct.Product.Minimum)</dd></div>
+                                </dl>
+                                @LocalStockAlert(movementProduct)
+                                <button class="text-button" @onclick="() => OpenHistory(movementProduct.Product.Sku)">Ver historial ›</button>
+                            </aside>
+                        }
+                    </div>
+                    break;
+                case Page.History:
+                    var historyRows = HistoryMatches.ToArray();
+                    <div class="history-tools">
+                        <p class="subtle history-scope" role="status">@historyRows.Length @(historyRows.Length == 1 ? "movimiento" : "movimientos") en este dispositivo</p>
+                        @if (HistoryFilterCount > 0)
+                        {
+                            <button type="button" class="text-button" @onclick="ClearHistoryFilters">Limpiar filtros</button>
+                        }
+                        <details class="history-options">
+                            <summary class="section-disclosure">Filtros @if (HistoryFilterCount > 0) { <span class="subtle">· @HistoryFilterCount</span> }</summary>
+                            <div class="filters history-filters">
+                                <select aria-label="Producto" @bind="_historySku">
+                                    <option value="">Todos los productos</option>
+                                    @foreach (var row in _catalog) { <option value="@row.Product.Sku">@row.Product.Name · @row.Product.Sku</option> }
+                                </select>
+                                <label class="date-filter"><span>Fecha</span><input type="date" @bind="_historyDate" /></label>
+                                <select aria-label="Tipo de movimiento" @bind="_historyKind">
+                                    <option value="">Todos los tipos</option><option value="Entry">Entrada</option><option value="Exit">Salida</option>
+                                    @if (SyncLab.Enabled) { <option value="Initial">Inventario inicial</option> }
+                                </select>
+                                <select aria-label="Estado del movimiento" @bind="_historyState"><option value="">Todos los estados</option><option value="pending">Pendientes</option><option value="held">Retenidos</option></select>
+                                @if (_historyImportBatch is not null)
+                                {
+                                    <button type="button" class="text-button" @onclick="() => _historyImportBatch = null">Ver todos los lotes</button>
+                                }
+                            </div>
+                        </details>
+                    </div>
+                    @MovementList(historyRows, true)
+                    @Feedback()
+                    break;
+                case Page.Adjustments when SyncLab.Enabled:
+                    @AdjustmentRegister()
+                    break;
+                case Page.Audit when SyncLab.Enabled:
+                    @AdjustmentAudit()
+                    break;
+                case Page.Users when SyncLab.Enabled:
+                    @UsersAndPermissions()
+                    break;
+                case Page.Sync when SyncLab.Enabled:
+                    <section class="workspace-card sync-overview" aria-label="Estado del envío">
+                        <dl class="sync-counts">
+                            <div><dt>Por enviar</dt><dd data-sync-count="pending">@ToSend</dd></div>
+                            <div><dt>Aplicados</dt><dd data-sync-count="applied">@Applied</dd></div>
+                            <div class="@(Conflicts > 0 ? "sync-attention" : "")"><dt>Conflictos</dt><dd data-sync-count="review">@Conflicts</dd></div>
+                        </dl>
+                        <p class="subtle sync-catalog-pending" hidden="@(_catalogSync.Pending == 0)"><strong id="catalog-pending">@_catalogSync.Pending</strong> cambios de catálogo por enviar</p>
+                        <div class="actions sync-actions">
+                            <button type="button" class="primary" disabled="@(_sending || _catalogReviewBusy || _catalogDecision is not null)" @onclick="SendLabMovementsAsync">
+                                @(_sending ? "Sincronizando…" : ToSend == 0 && _catalogSync.Pending > 0 ? "Sincronizar catálogo" :
+                                    ToSend == 0 ? "Actualizar saldos y catálogo" :
+                                    _syncError is null ? "Enviar movimientos" : "Reintentar envío")
+                            </button>
+                            <span class="subtle" role="status">@(_sending ? "Consultando el servidor…" : _syncMessage)</span>
+                        </div>
+                        @if (_syncError is not null) { <p class="notice error" role="alert">@_syncError</p> }
+                        <details class="sync-help">
+                            <summary class="section-disclosure">Consultas y recibos</summary>
+                            <dl>
+                                <div><dt>Última consulta de saldos</dt><dd id="confirmed-stock-at">@StockConsultation</dd></div>
+                                <div><dt>Último recibo</dt><dd>@(LatestReceipt?.ToLocalTime().ToString("g", Culture) ?? "Ninguno")</dd></div>
+                            </dl>
+                            <p class="subtle">El saldo local puede incluir pendientes. El confirmado viene del servidor.</p>
+                        </details>
+                    </section>
+                    @if (Conflicts > 0)
+                    {
+                        <section class="workspace-card" aria-labelledby="sync-review-title">
+                            <div class="section-title"><h2 id="sync-review-title">Conflictos de movimientos</h2></div>
+                            <p class="notice warning">El saldo puede diferir del inventario físico hasta conciliar.</p>
+                            @MovementList(_movements.Where(row => HttpReceipt(row) is not null && NeedsReview(row)), true)
+                        </section>
+                    }
+                    @if (_reviewOperation is { } activeId && _movements.FirstOrDefault(row => Guid.Parse(row.Movement.Id) == activeId) is { } activeRow)
+                    {
+                        @ManualReview(activeRow)
+                    }
+                    @if (ToSend > 0)
+                    {
+                        <details class="workspace-card sync-disclosure" aria-labelledby="sync-pending-title">
+                            <summary id="sync-pending-title" class="section-disclosure">Movimientos por enviar · @ToSend</summary>
+                            @MovementList(_movements.Where(AwaitingSend), false)
+                        </details>
+                    }
+                    <section class="workspace-card" aria-labelledby="catalog-conflicts-title">
+                        <div class="section-title sync-catalog-title">
+                            <h2 id="catalog-conflicts-title">Conflictos de catálogo</h2>
+                            <button type="button" class="text-button catalog-refresh" disabled="@(_sending || _catalogReviewBusy || _catalogDecision is not null)"
+                                    aria-label="Actualizar casos de catálogo" @onclick="RefreshCatalogReviewAsync">Actualizar</button>
+                        </div>
+                        @if (_catalogReviews.Length == 0 && _catalogSync.Reviews.Count == 0) { <p class="subtle">Sin casos en la última consulta.</p> }
+                        @if (_catalogSync.Reviews.Count != 0)
+                        {
+                            <details class="sync-disclosure" aria-labelledby="catalog-review-title">
+                                <summary class="section-disclosure" id="catalog-review-title">Productos para revisión local · @_catalogSync.Reviews.Count</summary>
+                                <ul>
+                                    @foreach (var item in _catalogSync.Reviews)
+                                    {
+                                        <li><strong>@item.Key</strong> · @item.Value</li>
+                                    }
+                                </ul>
+                            </details>
+                        }
+                        @foreach (var item in _catalogReviews)
+                        {
+                            <article class="sync-catalog-case" data-catalog-case="@item.Id" data-catalog-sku="@item.Proposed.Sku"
+                                     data-catalog-status="@(item.Closed ? "closed" : "open")">
+                                <button class="secondary" type="button" disabled="@(_catalogReviewBusy || _catalogDecision is not null)"
+                                        aria-expanded="@(_catalogCaseId == item.Id ? "true" : "false")"
+                                        @onclick="() => SelectCatalogReview(item.Id)">
+                                    <span>@item.Proposed.Name <small>@item.Proposed.Sku</small></span>
+                                    <span class="state-pill @(item.Closed ? "positive" : "warning")">@(item.Closed ? "Cerrado" : "Abierto")</span>
+                                </button>
+                                @if (_catalogCaseId == item.Id)
+                                {
+                                    <p>@item.Reason</p>
+                                    <div class="detail-grid">
+                                        @foreach (var (heading, candidate) in new[] { ("Propuesta del dispositivo", item.Proposed), ("Ficha del servidor", item.ServerProduct) })
+                                        {
+                                            <div>
+                                                <h3>@heading</h3>
+                                                @if (candidate is null) { <p>Ficha no disponible.</p> }
+                                                else
+                                                {
+                                                    <dl>
+                                                        <dt>Producto y SKU</dt><dd>@candidate.Name · @candidate.Sku</dd>
+                                                        <dt>Categoría</dt><dd>@candidate.Category</dd>
+                                                        <dt>Unidad</dt><dd>@candidate.Unit.Symbol · versión @candidate.Unit.Version · @candidate.Precision decimales</dd>
+                                                        <dt>Precio de venta</dt><dd>@candidate.Price.ToString("N2", Culture) DOP</dd>
+                                                        <dt>Mínimo</dt><dd>@Quantity(candidate.Minimum, candidate.Unit.Symbol)</dd>
+                                                        <dt>Estado</dt><dd>@(candidate.Active ? "Activo" : "Inactivo")</dd>
+                                                    </dl>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    @if (item.EditedRegistrationId is null)
+                                    {
+                                        <p class="subtle">Las fichas siguen identificadas por separado. Si la ficha local tiene movimientos o cambios pendientes, queda retenida en su dispositivo para conciliación.</p>
+                                    }
+                                    @if (item.Events.Length > 0)
+                                    {
+                                        <details>
+                                            <summary class="section-disclosure">Historial de revisión</summary>
+                                            <ol class="catalog-review-history">
+                                                @foreach (var entry in item.Events)
+                                                {
+                                                    <li>@CatalogActionLabel(entry.Command.Action) · @entry.ActorName · @entry.RecordedAt.ToLocalTime().ToString("g", Culture) · @entry.Command.Reason</li>
+                                                }
+                                            </ol>
+                                        </details>
+                                    }
+                                    @if (SyncLab.Identity?.CanResolve == true && (!item.Closed || _catalogDecision is not null))
+                                    {
+                                        <label for="catalog-review-reason">Motivo de la decisión</label>
+                                        <textarea id="catalog-review-reason" maxlength="240" @bind="_catalogReason" @bind:event="oninput"
+                                                  disabled="@(_catalogDecision is not null)"></textarea>
+                                        <div class="actions">
+                                            @if (_catalogDecision is { } pending)
+                                            {
+                                                <button type="button" class="primary" disabled="@_catalogReviewBusy"
+                                                        @onclick="() => RecordCatalogReviewAsync(item, pending.Action)">Reintentar decisión</button>
+                                            }
+                                            else
+                                            {
+                                                <button type="button" class="secondary" disabled="@(_sending || _catalogReviewBusy)"
+                                                        @onclick="() => RecordCatalogReviewAsync(item, CatalogReviewAction.KeepOpen)">Mantener abierto</button>
+                                                @if (item.ServerProduct is not null)
+                                                {
+                                                    <button type="button" class="secondary" disabled="@(_sending || _catalogReviewBusy)"
+                                                            @onclick="() => RecordCatalogReviewAsync(item, CatalogReviewAction.KeepServer)">Conservar ficha del servidor</button>
+                                                }
+                                                @if (CanApplyCatalogProposal(item))
+                                                {
+                                                    <button type="button" class="primary" disabled="@(_sending || _catalogReviewBusy)"
+                                                            @onclick="() => RecordCatalogReviewAsync(item, CatalogReviewAction.ApplyProposed)">Aplicar ficha propuesta</button>
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                }
+                            </article>
+                        }
+                        @if (_catalogReviewError is not null) { <p class="notice error" role="alert">@_catalogReviewError</p> }
+                        @if (_catalogReviewMessage is not null) { <p role="status">@_catalogReviewMessage</p> }
+                    </section>
+                    var reconciledRows = _movements.Where(row => ReviewCase(row)?.Closed == true).ToArray();
+                    @if (reconciledRows.Length > 0)
+                    {
+                        <details class="workspace-card sync-disclosure" aria-labelledby="sync-closed-title">
+                            <summary id="sync-closed-title" class="section-disclosure">Conflictos conciliados · @reconciledRows.Length</summary>
+                            @MovementList(reconciledRows, true)
+                        </details>
+                    }
+                    @if (Applied > 0)
+                    {
+                        <details class="workspace-card sync-disclosure" aria-labelledby="sync-applied-title">
+                            <summary id="sync-applied-title" class="section-disclosure">Movimientos aplicados · @Applied</summary>
+                            @MovementList(_movements.Where(row => HttpReceipt(row)?.Acknowledgement.Result.Decision == SyncDecision.Applied), true)
+                        </details>
+                    }
+                    break;
+                case Page.Sync:
+                    <section class="workspace-card">
+                        <div class="section-title"><h2>Estado del dispositivo</h2></div>
+                        <dl class="detail-grid">
+                            <div><dt>Red del equipo</dt><dd>@NetworkLabel</dd></div>
+                            <div><dt>Servidor</dt><dd>Sin configurar</dd></div>
+                            <div><dt>Última sincronización</dt><dd>Ninguna</dd></div>
+                            <div><dt>Retenidos para revisión</dt><dd>@HeldCount</dd></div>
+                        </dl>
+                        <p class="notice warning">Los movimientos pendientes están guardados en este dispositivo.</p>
+                        <div class="actions"><button class="secondary" @onclick="OpenPending">Ver pendientes (@PendingCount)</button><button class="secondary" @onclick="OpenHeld">Ver retenidos (@HeldCount)</button></div>
+                    </section>
+                    break;
+            }
+        }
+    </main>
+    <dialog id="stockup-menu" class="workspace-menu" aria-labelledby="stockup-menu-title" closedby="any" @ref="_workspaceMenu">
+        <div class="workspace-menu-header">
+            <h2 id="stockup-menu-title">Menú</h2>
+            <form method="dialog"><button class="menu-close" type="submit" autofocus>Cerrar</button></form>
+        </div>
+        <nav aria-label="Más secciones">
+            @WorkspaceLinks(true)
+        </nav>
+        <div class="workspace-menu-account">
+            @if (SessionUser is not null) { <p class="subtle">@SessionUser</p> }
+            <button type="button" class="nav-item theme-toggle" aria-label="Tema oscuro" aria-pressed="@Pressed(_darkAppearance)" @onclick="ToggleAppearance">
+                <span class="theme-icon @(_darkAppearance ? "icon-sun" : "icon-moon")" aria-hidden="true"></span>
+                <span>@(_darkAppearance ? "Usar tema claro" : "Usar tema oscuro")</span>
+            </button>
+            @if (SessionUser is not null)
+            {
+                <button class="nav-item session-exit" type="button" disabled="@SessionWriteInProgress" @onclick="SignOutFromMenuAsync">
+                    <span class="nav-icon icon-signout" aria-hidden="true"></span><span>Cerrar sesión</span>
+                </button>
+            }
+        </div>
+    </dialog>
+</div>
+
+@code {
+    private RenderFragment WorkspaceLinks(bool fromMenu) => @<text>
+        @foreach (var item in WorkspaceNavigation)
+        {
+            @if (item.Page is (Page.Adjustments or Page.Audit or Page.Users) && !SyncLab.Enabled) { continue; }
+            <button type="button" class="nav-item @(ActivePage(item.Page) ? "selected" : "")"
+                    aria-current="@(ActivePage(item.Page) ? "page" : null)"
+                    @onclick="() => OpenWorkspacePageAsync(item.Page, fromMenu)">
+                <span class="nav-icon @item.Icon" aria-hidden="true"></span><span>@item.Label</span>
+            </button>
+        }
+    </text>;
+    private RenderFragment OverviewInventory(IReadOnlyList<CatalogRow> rows) => @<div class="overview-inventory">
+        <table class="overview-table" aria-label="Productos y saldos de inventario">
+            <thead>
+                <tr>
+                    <th scope="col">Producto</th>
+                    <th class="overview-optional" scope="col">Categoría</th>
+                    <th class="overview-number" scope="col">Saldo local</th>
+                    @if (SyncLab.Enabled) { <th class="overview-number" scope="col">Confirmado</th> }
+                    <th class="overview-number overview-optional" scope="col">Mínimo</th>
+                    <th class="overview-number overview-price" scope="col">Precio</th>
+                    <th scope="col">Estado</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in rows)
+                {
+                    var selected = IsOverviewSelection(row);
+                    <tr class="@(selected ? "overview-row-selected" : "")" @key="row.Product.Sku">
+                        <td><button type="button" class="overview-product" aria-expanded="@Pressed(selected)" aria-label="@($"Ficha de {row.Product.Name}")" @onclick="() => OpenDetail(row.Product, true)">@row.Product.Name</button><span class="overview-sku">SKU @row.Product.Sku</span></td>
+                        <td class="overview-optional">@row.Product.Category</td>
+                        <td class="overview-number"><strong data-stock="local">@Quantity(row.View.Balance, row.Product.Unit.Symbol)</strong></td>
+                        @if (SyncLab.Enabled)
+                        {
+                            <td class="overview-number overview-confirmation" data-stock="confirmed" title="@StockObservation(row)">@ConfirmedQuantity(row)</td>
+                        }
+                        <td class="overview-number overview-optional">@Quantity(row.Product.Minimum, row.Product.Unit.Symbol)</td>
+                        <td class="overview-number overview-price">@Money(row.Product.Price)</td>
+                        <td><span class="overview-status @StockClass(row)">@StockName(row)</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <ul class="overview-product-list" aria-label="Productos con saldo local y estado">
+            @foreach (var row in rows)
+            {
+                <li @key="row.Product.Sku"><button type="button" class="overview-product-card" aria-expanded="@Pressed(IsOverviewSelection(row))" @onclick="() => OpenDetail(row.Product, true)">
+                    <span class="overview-card-label">
+                        <strong>@row.Product.Name</strong>
+                        <small class="overview-sku">SKU @row.Product.Sku</small>
+                        <span class="overview-status @StockClass(row)">@StockName(row)</span>
+                    </span>
+                    <span class="overview-card-stock">
+                        <span class="overview-card-amount"><small>Local</small> <strong data-stock="local">@Quantity(row.View.Balance, row.Product.Unit.Symbol)</strong></span>
+                        @if (SyncLab.Enabled)
+                        {
+                            <span class="overview-confirmation">
+                                @if (row.View.Confirmed is not null) { <span>Confirmado ·</span> }
+                                <span data-stock="confirmed">@ConfirmedQuantity(row)</span>
+                            </span>
+                        }
+                    </span>
+                </button></li>
+            }
+        </ul>
+        @if (rows.Count == 0)
+        {
+            <p class="empty">@(_overviewFilter == StockFilter.Attention && string.IsNullOrWhiteSpace(_overviewSearch)
+                ? "No hay alertas de existencias activas." : "No hay productos activos que coincidan.")</p>
+        }
+    </div>;
+
+    private RenderFragment LocalStockAlert(CatalogRow row) => @<text>
+        @if (StockStatus(row) == StockState.Low)
+        {
+            <p class="notice warning local-stock-alert" role="status">
+                <strong>Stock bajo.</strong> El saldo local está @(row.View.Balance == row.Product.Minimum ? "en el mínimo" : "por debajo del mínimo") de @Quantity(row.Product.Minimum, row.Product.Unit.Symbol).
+            </p>
+        }
+        else if (StockStatus(row) == StockState.Empty)
+        {
+            <p class="notice warning local-stock-alert" role="status"><strong>Agotado.</strong> El saldo local es cero.</p>
+        }
+    </text>;
+
+    private RenderFragment ConfirmedStockFact(CatalogRow row) => @<text>
+        @if (SyncLab.Enabled)
+        {
+            <div><dt>Saldo confirmado</dt><dd data-stock="confirmed" title="@StockObservation(row)">@ConfirmedQuantity(row)</dd></div>
+        }
+    </text>;
+
+    private RenderFragment StockFigures(CatalogRow row) => @<span class="stock-figures">
+        <span><small class="@(!SyncLab.Enabled ? "sr-only" : null)">Saldo local</small><strong data-stock="local">@Quantity(row.View.Balance, row.Product.Unit.Symbol)</strong></span>
+        @if (SyncLab.Enabled)
+        {
+            <span title="@StockObservation(row)"><small>Saldo confirmado</small><strong data-stock="confirmed">@ConfirmedQuantity(row)</strong></span>
+        }
+    </span>;
+
+    private RenderFragment CatalogList(IEnumerable<CatalogRow> rows) => @<div class="list-frame @(SyncLab.Enabled ? "catalog-with-confirmation" : "")">
+        <div class="catalog-row list-header" aria-hidden="true">
+            <span>Producto</span><span class="catalog-local">Saldo local</span>
+            @if (SyncLab.Enabled) { <span class="catalog-confirmed">Confirmado</span> }
+            <span class="row-price">Precio</span><span>Estado</span>
+        </div>
+        @foreach (var row in rows)
+        {
+            <button type="button" class="catalog-row catalog-item" @key="row.Product.Sku" @onclick="() => OpenDetail(row.Product)">
+                <span class="catalog-product"><strong>@row.Product.Name</strong><small>SKU @row.Product.Sku<span class="catalog-category-name"> · @row.Product.Category</span></small></span>
+                <span class="catalog-local"><span class="catalog-stock-label">Local</span> <strong data-stock="local">@Quantity(row.View.Balance, row.Product.Unit.Symbol)</strong></span>
+                @if (SyncLab.Enabled)
+                {
+                    <span class="catalog-confirmed" title="@StockObservation(row)">
+                        @if (row.View.Confirmed is not null) { <span class="catalog-stock-label">Confirmado ·</span> }
+                        <span data-stock="confirmed">@ConfirmedQuantity(row)</span>
+                    </span>
+                }
+                <span class="row-price"><span class="sr-only">Precio </span>@Money(row.Product.Price)</span>
+                <span class="state-pill @StockClass(row)">@StockName(row)</span>
+            </button>
+        }
+    </div>;
+
+    private RenderFragment InitialInventoryPanel() => @<section class="workspace-card form-flow initial-inventory">
+        <div>
+            <h2>Archivo de existencias</h2>
+            <p>Selecciona un CSV en UTF-8 con estas columnas en orden.</p>
+            <code>SKU;Nombre;Categoría;Precio DOP;Cantidad;Unidad;Mínimo</code>
+            <p class="subtle">Unidades de prueba: unidad, bolsa y kg. Usa cantidades mayores que cero. Los movimientos iniciales se guardan en este dispositivo y se comparten al sincronizar el catálogo.</p>
+        </div>
+        <label for="initial-inventory-file">Archivo CSV</label>
+        <InputFile id="initial-inventory-file" OnChange="ReadInitialInventoryAsync" accept=".csv,text/csv"
+                   disabled="@ImportInitialBusy" @key="_initialFileKey" />
+        @if (_readingInitialInventory) { <p role="status">Leyendo archivo…</p> }
+        @if (_initialInventoryError is not null) { <p class="error" role="alert">@_initialInventoryError</p> }
+        @if (_initialInventoryReceipt is { } receipt)
+        {
+            <p class="initial-import-result" role="status">Movimientos iniciales guardados: @receipt.Created · Filas ya importadas omitidas: @receipt.Skipped</p>
+            @if (receipt.BatchId is { } batch)
+            {
+                <button type="button" class="secondary" @onclick="() => OpenInitialInventoryHistory(batch)">Ver movimientos del lote</button>
+            }
+        }
+        @if (_initialInventoryFile is { } file)
+        {
+            <div>
+                <h2>Vista previa</h2>
+                <p class="subtle">@_initialInventoryName</p>
+                @if (file.Errors.Length > 0)
+                {
+                    <ul class="error" role="alert">@foreach (var error in file.Errors) { <li>@error</li> }</ul>
+                }
+                @if (_initialInventoryChecks.Length > 0)
+                {
+                    <ul class="initial-import-preview" aria-label="Filas del archivo">
+                        @foreach (var check in _initialInventoryChecks)
+                        {
+                            <li @key="check.Row.Line" data-import-status="@check.Status">
+                                <span><strong>@check.Row.Product.Name</strong><small>Fila @check.Row.Line · SKU @check.Row.Product.Sku</small></span>
+                                <span>@Quantity(InventoryStore.Amount(check.Row.Product, check.Row.Units), check.Row.Product.Unit.Symbol)</span>
+                                <span>@check.Message</span>
+                            </li>
+                        }
+                    </ul>
+                    @if (_initialInventoryChecks.Any(check => check.Status == InitialInventoryStatus.Review))
+                    {
+                        <p class="error" role="alert">Revisa las filas marcadas. No se guardará el lote mientras tenga conflictos.</p>
+                    }
+                    else if (file.Errors.Length == 0 && _initialInventoryReceipt is null &&
+                             _initialInventoryChecks.All(check => check.Status == InitialInventoryStatus.AlreadyImported))
+                    {
+                        <p role="status">Todas las filas ya estaban importadas.</p>
+                    }
+                }
+            </div>
+        }
+        <div class="actions">
+            <button type="button" class="primary" disabled="@(!CanConfirmInitialInventory || ImportInitialBusy)" @onclick="ConfirmInitialInventoryAsync">
+                @(_savingInitialInventory ? "Guardando…" : "Confirmar importación")
+            </button>
+            <button type="button" class="text-button" disabled="@ImportInitialBusy" @onclick="() => Go(Page.Catalog)">Volver a productos</button>
+        </div>
+    </section>;
+
+    private RenderFragment MovementList(IEnumerable<MovementRow> entries, bool details) => @<div class="list-frame movements">
+        @{ var rows = entries.ToArray(); }
+        @if (rows.Length > 0)
+        {
+            <div class="movement-row list-header" aria-hidden="true"><span>Producto</span><span>Movimiento</span><span>Cantidad</span><span>Estado</span></div>
+        }
+        @foreach (var row in rows)
+        {
+            var syncResult = HttpReceipt(row)?.Acknowledgement.Result;
+            <article class="record" @key="row.Movement.Id">
+                @if (details)
+                {
+                    <details class="movement-detail">
+                        <summary class="movement-row">@MovementSummary(row)</summary>
+                        <p class="operation-id">ID @row.Movement.Id</p>
+                        <p class="subtle">SKU @row.Product.Sku</p>
+                        <p class="unit-metadata">@(row.Movement.Unit is { } unit ? $"Unidad {unit.Symbol} · Versión {unit.Version} · Precisión: {unit.Precision} decimales" : "Movimiento anterior · Versión de unidad y precisión sin registrar")</p>
+                        <p class="subtle">@(SyncLab.Enabled ? "Acumulado del historial original" :
+                            row.Movement.Held ? "Saldo sin cambio por retención" : "Saldo local después del movimiento"): @Quantity(row.BalanceAfter, row.Product.Unit.Symbol)</p>
+                        @if (InitialOrigin(row) is { } origin)
+                        {
+                            <p class="initial-import-origin">Archivo @origin.FileName · Fila @origin.Line · Importado por @origin.UserName</p>
+                            <p class="operation-id">Lote @origin.BatchId</p>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(row.Movement.Note)) { <p>Observación: @row.Movement.Note</p> }
+                        @if (syncResult is { } result)
+                        {
+                            @if (result.Decision != SyncDecision.Applied && (_page != Page.Sync || !NeedsReview(row)))
+                            {
+                                <p>@SyncReason(result.Decision)</p>
+                            }
+                            <p class="subtle">Registro de la API de prueba n.º @result.Sequence</p>
+                            @if (result is { Decision: SyncDecision.Applied or SyncDecision.InsufficientStock, BalanceAfter: long balance })
+                            {
+                                <p class="subtle">Saldo de la API al responder: @Quantity(InventoryStore.Amount(row.Product, balance), row.Product.Unit.Symbol)</p>
+                            }
+                        }
+                        else if (!SyncLab.Enabled)
+                        {
+                            <p class="subtle">Respuesta simulada: @SimulationLabel(row.Receipt?.Result)</p>
+                            <div class="actions">
+                                <button class="secondary" @onclick="() => Simulate(row.Movement.Id, Simulation.NoResponse)">Sin respuesta</button>
+                                <button class="secondary" @onclick="() => Simulate(row.Movement.Id, Simulation.Review)">Requiere revisión</button>
+                                @if (!row.Movement.Held) { <button class="secondary" @onclick="() => Simulate(row.Movement.Id, Simulation.Accepted)">Aceptación simulada</button> }
+                            </div>
+                        }
+                        @if (ReviewCase(row) is { Version: > 0 } caseHistory)
+                        {
+                            @ReviewHistory(caseHistory.History)
+                        }
+                    </details>
+                }
+                else
+                {
+                    <div class="movement-row">@MovementSummary(row)</div>
+                }
+                @if (_page == Page.Sync && NeedsReview(row) && syncResult is { Decision: not SyncDecision.Applied })
+                {
+                    <div class="sync-row-action">
+                        <p class="sync-reason">@SyncReason(syncResult.Decision)</p>
+                        @if (syncResult.Decision == SyncDecision.IdConflict)
+                        {
+                            <p class="sync-reason">Identifica el movimiento correcto antes de conciliar.</p>
+                        }
+                        else
+                        {
+                            <button type="button" class="secondary" disabled="@ReviewLocked" @onclick="() => OpenReviewAsync(row)">
+                                @(ReviewCase(row)?.Version > 0 ? "Continuar conciliación" : "Revisar conflicto")
+                            </button>
+                        }
+                    </div>
+                }
+            </article>
+        }
+        @if (rows.Length == 0) { <p class="empty">No hay movimientos para mostrar.</p> }
+    </div>;
+
+    private RenderFragment MovementSummary(MovementRow row) => @<text>
+        @{
+            var state = MovementStatus(row);
+            var recordedAt = row.Movement.RecordedAt.ToLocalTime();
+        }
+        <strong class="movement-product">@row.Product.Name</strong>
+        <span class="direction">@MovementName(row)<time datetime="@row.Movement.RecordedAt.ToString("O")">@recordedAt.ToString("g", Culture)</time></span>
+        <strong class="amount @(row.Movement.Kind == MovementKind.Entry ? "positive" : "negative")">@(SyncLab.Enabled && row.Movement.Unit is null ? $"{row.Movement.Units} (cantidad original)" : SignedAmount(row))</strong>
+        <span class="state-pill @state.Style">@state.Label</span>
+    </text>;
+
+    private RenderFragment ManualReview(MovementRow row) => @<section class="workspace-card review-panel" aria-labelledby="manual-review-title">
+        <div class="section-title"><h2 id="manual-review-title" tabindex="-1" @ref="_reviewFormHeading">Conciliación de @row.Product.Name</h2></div>
+        <p class="subtle">SKU @row.Product.Sku · @KindName(row.Movement.Kind) registrada en el dispositivo</p>
+        @if (_reviewIdentity is { } person) { <p class="subtle">Sesión de @person.Name</p> }
+        <div role="status">@(_reviewBusy ? "Consultando la API local…" : _reviewMessage)</div>
+        @if (_reviewError is not null) { <p class="notice error" role="alert">@_reviewError</p> }
+        @if (_activeReview is not { Closed: true })
+        {
+            <button type="button" class="text-button" disabled="@ReviewLocked"
+                    @onclick="RefreshReviewAsync">Actualizar caso</button>
+        }
+        @if (_activeReview is { Closed: false } review)
+        {
+            @if (review is { HasCompatibleStock: true, CurrentUnit: { } unit, CurrentBalance: long balance })
+            {
+                <p>Saldo consultado en la API de prueba <strong>@Quantity(ReviewAmount(balance, unit), unit.Symbol)</strong></p>
+                @if (_reviewIdentity is { CanResolve: true } or { CanRequestAdjustment: true })
+                {
+                    <label for="review-physical">Existencias físicas verificadas (@UnitName(unit.Symbol))</label>
+                    <input id="review-physical" inputmode="@(unit.Precision == 0 ? "numeric" : "decimal")" maxlength="16"
+                           disabled="@ReviewLocked" @bind="_physicalCount" @bind:event="oninput"
+                           aria-describedby="review-count-help" />
+                    <p id="review-count-help" class="subtle">Deja el recuento en blanco si aún no puedes comprobarlo.</p>
+                }
+            }
+            else { <p class="notice warning">El producto o la unidad requieren verificación. El caso sigue abierto.</p> }
+            @if (_reviewIdentity is { CanResolve: true } or { CanRequestAdjustment: true })
+            {
+                <label for="review-reason">Motivo o hallazgo de la revisión</label>
+                <textarea id="review-reason" rows="3" maxlength="500" disabled="@ReviewLocked"
+                          @bind="_reviewReason" @bind:event="oninput"></textarea>
+                <div class="actions">
+                    @if (_reviewPending is { } pending && !_reviewBusy)
+                    {
+                        <button type="button" class="primary" @onclick="() => RecordReviewAsync(pending.Action)">Reintentar registro</button>
+                    }
+                    else
+                    {
+                        @if (_reviewIdentity.CanResolve)
+                        {
+                            <button type="button" class="secondary" disabled="@ReviewLocked"
+                                    @onclick="() => RecordReviewAsync(ReviewAction.KeepOpen)">Guardar y dejar abierto</button>
+                            @if (review.HasCompatibleStock && !review.AdjustmentRequested)
+                            {
+                                <button type="button" class="primary" disabled="@ReviewLocked"
+                                        @onclick="() => RecordReviewAsync(ReviewAction.CloseWithoutAdjustment)">Conciliar sin ajuste</button>
+                            }
+                        }
+                        @if (review.HasCompatibleStock && !review.AdjustmentRequested && _reviewIdentity.CanRequestAdjustment)
+                        {
+                            <button type="button" class="secondary" disabled="@ReviewLocked"
+                                    @onclick="() => RecordReviewAsync(ReviewAction.RequestAdjustment)">Solicitar ajuste</button>
+                        }
+                    }
+                </div>
+            }
+            @if (review.PendingAdjustment is { } adjustment)
+            {
+                var canCancel = CanCancelAdjustment(_reviewIdentity, adjustment);
+                var canDecide = CanDecideAdjustment(_reviewIdentity, adjustment);
+                <section class="review-approval" aria-labelledby="adjustment-decision-title">
+                    <h3 id="adjustment-decision-title">Decisión sobre el ajuste</h3>
+                    <p class="notice warning">Hay una solicitud de ajuste pendiente de aprobación. El caso sigue abierto.</p>
+                    @if (adjustment is { Unit: { } requestedUnit, BalanceAtReview: long previous, PhysicalCount: long target })
+                    {
+                        <p>Stock solicitado <strong>@Quantity(ReviewAmount(previous, requestedUnit), requestedUnit.Symbol) → @Quantity(ReviewAmount(target, requestedUnit), requestedUnit.Symbol)</strong></p>
+                    }
+                    <p>Solicitado por <strong>@adjustment.Actor</strong></p>
+                    <p>@adjustment.Reason</p>
+                    @if (canCancel || canDecide)
+                    {
+                        <label for="adjustment-decision-reason">@(canCancel ? "Motivo de la cancelación" : "Motivo de la decisión")</label>
+                        <textarea id="adjustment-decision-reason" rows="3" maxlength="500" @bind="_decisionReason" @bind:event="oninput"
+                                  disabled="@ReviewLocked"></textarea>
+                        <div class="actions">
+                            @if (_decisionPending is { } decision)
+                            {
+                                <button type="button" class="primary" disabled="@_reviewBusy" @onclick="() => DecideAdjustmentAsync(decision.Action)">
+                                    @RetryDecisionLabel(decision.Action)
+                                </button>
+                            }
+                            else if (canCancel)
+                            {
+                                <button type="button" class="secondary" disabled="@ReviewLocked"
+                                        @onclick="() => DecideAdjustmentAsync(ReviewAction.CancelAdjustment)">Cancelar solicitud</button>
+                            }
+                            else
+                            {
+                                @if (adjustment.StockRevision is not null)
+                                {
+                                    <button type="button" class="primary" disabled="@ReviewLocked"
+                                            @onclick="() => DecideAdjustmentAsync(ReviewAction.ApproveAdjustment)">Aprobar y aplicar</button>
+                                }
+                                <button type="button" class="secondary" disabled="@ReviewLocked"
+                                        @onclick="() => DecideAdjustmentAsync(ReviewAction.RejectAdjustment)">Rechazar ajuste</button>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="subtle">La decisión requiere otra persona con permiso para tramitar ajustes.</p>
+                    }
+                </section>
+            }
+        }
+        @if (ReviewCase(row) is { Version: > 0 } history)
+        {
+            @ReviewHistory(history.History)
+        }
+    </section>;
+
+    private RenderFragment AdjustmentRegister() => @<section class="adjustment-register" aria-label="Solicitudes de ajuste" aria-busy="@Pressed(_adjustmentsLoading)">
+        <div class="adjustment-toolbar">
+            @if (_adjustmentRegister is not null)
+            {
+                <select id="adjustment-status" aria-label="Estado de la solicitud" @bind="_adjustmentFilter">
+                    @foreach (var filter in AdjustmentFilters)
+                    {
+                        <option value="@(filter.Status?.ToString() ?? "")">@filter.Label</option>
+                    }
+                </select>
+            }
+            <button type="button" class="secondary" disabled="@(_adjustmentsLoading || _registerDecision is not null)" @onclick="RefreshAdjustmentsAsync">Actualizar</button>
+        </div>
+        @if (_adjustmentsError is not null) { <p class="notice warning" role="alert">@_adjustmentsError</p> }
+        @if (_adjustmentsLoading) { <p class="subtle" role="status">Cargando ajustes…</p> }
+        <div role="status">@_registerDecisionMessage</div>
+        @if (_adjustmentRegister is { } snapshot)
+        {
+            var visible = snapshot.Items.Where(item => _adjustmentFilter is null || item.Status == _adjustmentFilter).ToArray();
+            <p class="subtle adjustment-updated" role="status">@visible.Length @(visible.Length == 1 ? "solicitud" : "solicitudes") · Consulta del @snapshot.RetrievedAt.ToLocalTime().ToString("g", Culture)</p>
+            @if (visible.Length > 0)
+            {
+                <div class="list-frame adjustment-list">
+                    <div class="adjustment-row list-header" aria-hidden="true"><span>Producto y solicitante</span><span>Ajuste</span><span>Estado</span></div>
+                    @foreach (var item in visible)
+                    {
+                        var request = item.Request;
+                        var badge = AdjustmentBadge(item.Status);
+                        var product = _catalog.Find(row => row.Product.Sku == item.Sku)?.Product.Name;
+                        <details class="adjustment-item" data-request-id="@request.Id" @key="request.Id">
+                            <summary class="adjustment-row">
+                                <span class="adjustment-product"><strong>@(product ?? $"SKU {item.Sku}")</strong><small>@request.Actor</small></span>
+                                <strong class="adjustment-amount">@(request is { AdjustmentDelta: long delta, Unit: { } unit } ? AdjustmentQuantity(delta, unit) : "Sin cantidad")</strong>
+                                <span class="state-pill @badge.Style">@badge.Label</span>
+                            </summary>
+                            <div class="adjustment-detail">
+                                @ReviewHistory(item.History, "Historial del ajuste", compact: true)
+                                @if (item.Status == AdjustmentStatus.Pending)
+                                {
+                                    @if (request is { Unit: { } requestUnit, PhysicalCount: long requestCount, BalanceAtReview: long previousBalance })
+                                    {
+                                        <dl class="adjustment-preview" aria-label="Cantidades de la solicitud">
+                                            <div><dt>Saldo al solicitar</dt><dd>@Quantity(ReviewAmount(previousBalance, requestUnit), requestUnit.Symbol)</dd></div>
+                                            <div><dt>Recuento físico</dt><dd>@Quantity(ReviewAmount(requestCount, requestUnit), requestUnit.Symbol)</dd></div>
+                                        </dl>
+                                    }
+                                    @RegisterDecisionForm(item, snapshot.Identity)
+                                }
+                                <details class="adjustment-reference">
+                                    <summary class="section-disclosure">Referencias</summary>
+                                    <p class="operation-id">Solicitud @request.Id</p>
+                                    <p class="operation-id">SKU @item.Sku · Movimiento @item.OperationId</p>
+                                </details>
+                            </div>
+                        </details>
+                    }
+                </div>
+            }
+            else { <p class="empty">@(snapshot.Items.Length == 0 ? "Aún no hay solicitudes de ajuste." : "No hay solicitudes en este estado.")</p> }
+        }
+    </section>;
+
+    private RenderFragment AdjustmentAudit() => @<section class="adjustment-audit" aria-label="Auditoría de StockUp" aria-busy="@Pressed(_auditLoading)">
+        <div class="audit-toolbar">
+            @if (_auditRetrievedAt is not null)
+            {
+                var actors = _auditRows.GroupBy(row => row.ActorKey).Select(group => group.First())
+                    .OrderBy(row => row.Actor, StringComparer.Create(Culture, ignoreCase: true));
+                <details class="audit-filter-options">
+                    <summary class="section-disclosure">Filtros @if (AuditFilterCount > 0) { <span class="subtle">· @AuditFilterCount</span> }</summary>
+                    <div class="filters">
+                        <select id="audit-user" aria-label="Usuario" @bind="_auditActor">
+                            <option value="">Todos los usuarios</option>
+                            @foreach (var row in actors)
+                            {
+                                <option value="@row.ActorKey">@(row.ActorId is null ? $"{row.Actor} · Registro anterior" : row.Actor)</option>
+                            }
+                        </select>
+                        <select id="audit-action" aria-label="Acción" @bind="_auditAction">
+                            <option value="">Todas las acciones</option>
+                            @foreach (var action in AuditActions)
+                            {
+                                <option value="@action.Action">@action.Label</option>
+                            }
+                        </select>
+                        @if (AuditFilterCount > 0)
+                        {
+                            <button type="button" class="text-button" @onclick="ClearAuditFilters">Limpiar filtros</button>
+                        }
+                    </div>
+                </details>
+            }
+            <button type="button" class="secondary audit-refresh" disabled="@_auditLoading" @onclick="RefreshAuditAsync">Actualizar</button>
+        </div>
+        @if (_auditError is not null) { <p class="notice warning" role="alert">@_auditError</p> }
+        @if (_auditLoading) { <p class="subtle" role="status">Cargando auditoría…</p> }
+        @if (_auditRetrievedAt is { } retrievedAt)
+        {
+            var visible = _auditRows.Where(row => (_auditActor.Length == 0 || row.ActorKey == _auditActor) &&
+                (_auditAction.Length == 0 || row.Action == _auditAction)).ToArray();
+            <p class="subtle audit-updated" role="status">@visible.Length @(visible.Length == 1 ? "evento" : "eventos") · Consulta del @retrievedAt.ToLocalTime().ToString("g", Culture)</p>
+            @if (visible.Length == 0)
+            {
+                <p class="empty">@(_auditRows.Length == 0 ? "Aún no se han registrado acciones en Auditoría." : "No hay eventos con estos filtros.")</p>
+            }
+            else
+            {
+                <div class="list-frame audit-scroll">
+                    <table class="audit-table">
+                        <caption class="sr-only">Acciones registradas sobre ajustes y permisos</caption>
+                        <thead><tr><th scope="col">Fecha y hora</th><th scope="col">Usuario</th><th scope="col">Acción</th><th scope="col">Detalle</th></tr></thead>
+                        <tbody>
+                            @foreach (var row in visible)
+                            {
+                                var action = AuditActions.First(item => item.Action == row.Action);
+                                <tr @key="(row.Action, row.Id)">
+                                    <td><time datetime="@row.RecordedAt.ToString("O")">@row.RecordedAt.ToLocalTime().ToString("g", Culture)</time></td>
+                                    <td>@row.Actor</td>
+                                    <td><span class="state-pill @action.Style">@action.Label</span></td>
+                                    <td>
+                                        <details class="audit-record">
+                                            <summary>@row.Subject</summary>
+                                            @AuditDetails(row)
+                                        </details>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <ul class="list-frame audit-events" aria-label="Registro de auditoría">
+                    @foreach (var row in visible)
+                    {
+                        var action = AuditActions.First(item => item.Action == row.Action);
+                        <li @key="(row.Action, row.Id)">
+                            <details class="audit-record">
+                                <summary class="audit-event-summary">
+                                    <span class="audit-person"><strong>@row.Actor</strong><time datetime="@row.RecordedAt.ToString("O")">@row.RecordedAt.ToLocalTime().ToString("g", Culture)</time></span>
+                                    <span class="state-pill @action.Style">@action.Label</span>
+                                </summary>
+                                <div class="audit-event-body">
+                                    <strong>@row.Subject</strong>
+                                    @AuditDetails(row)
+                                </div>
+                            </details>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    </section>;
+
+    private RenderFragment AuditDetails(AuditRow row) => @<text>
+        <p class="audit-description">@row.Description</p>
+        <small class="audit-reference"><span class="sr-only">Referencia </span>@row.Reference</small>
+    </text>;
+
+    private RenderFragment UsersAndPermissions() => @<section class="users-panel workspace-card" aria-label="Permisos de usuarios" aria-busy="@Pressed(_usersBusy)">
+        <div class="actions users-toolbar">
+            @if (CanEditPermissions)
+            {
+                <button type="button" class="primary" disabled="@PermissionsLocked" @onclick="() => BeginAccountAction(LabAccountAction.Create)">Nuevo usuario</button>
+            }
+            <button type="button" class="secondary" disabled="@PermissionsLocked" @onclick="RefreshUsersAsync">Actualizar</button>
+        </div>
+        @if (_usersError is not null) { <p class="notice error" role="alert">@_usersError</p> }
+        <div class="users-feedback" role="status">@(_usersBusy ? "Procesando…" : _usersMessage)</div>
+        @if (_issuedCredential is { } credential)
+        {
+            <div class="account-credential">
+                <label for="account-credential">Credencial de acceso</label>
+                <input id="account-credential" type="@(_showIssuedCredential ? "text" : "password")" value="@credential" readonly autocomplete="off" />
+                <button type="button" class="text-button" @onclick="() => _showIssuedCredential = !_showIssuedCredential">
+                    @(_showIssuedCredential ? "Ocultar credencial" : "Mostrar credencial")
+                </button>
+            </div>
+        }
+        @if (_accountAction is { } action)
+        {
+            <div class="account-editor">
+                <h3 tabindex="-1" @ref="_accountEditorHeading">@(action switch
+                {
+                    LabAccountAction.Create => "Nuevo usuario",
+                    LabAccountAction.Edit => "Editar usuario",
+                    LabAccountAction.Reactivate => "Reactivar cuenta",
+                    _ => "Desactivar cuenta"
+                })</h3>
+                @if (action == LabAccountAction.Deactivate)
+                {
+                    <p class="notice warning">La cuenta de @SelectedLabUser?.Name dejará de tener acceso. Su historial seguirá disponible.</p>
+                }
+                else if (action == LabAccountAction.Reactivate)
+                {
+                    <p class="notice warning">La cuenta de @SelectedLabUser?.Name recuperará el acceso con sus permisos guardados.</p>
+                }
+                else
+                {
+                    <label for="account-name">Nombre</label>
+                    <input id="account-name" maxlength="80" @bind="_accountName" @bind:event="oninput" disabled="@AccountLocked" />
+                    <label for="account-login">Identificador de acceso</label>
+                    <input id="account-login" maxlength="32" @bind="_accountLogin" @bind:event="oninput" disabled="@AccountLocked" />
+                }
+                <div class="actions">
+                    <button type="button" class="primary" disabled="@_usersBusy" @onclick="SaveAccountAsync">
+                        @(_accountChange is not null ? "Reintentar operación" : action switch
+                        {
+                            LabAccountAction.Deactivate => "Confirmar desactivación",
+                            LabAccountAction.Reactivate => "Confirmar reactivación",
+                            _ => "Guardar usuario"
+                        })
+                    </button>
+                    <button type="button" class="secondary" disabled="@AccountLocked" @onclick="() => _accountAction = null">Volver</button>
+                </div>
+            </div>
+        }
+        @if (_users is { } data && SelectedLabUser is { } selected)
+        {
+            @if (CanEditPermissions)
+            {
+                <label for="permissions-user" class="sr-only">Usuario</label>
+                <select id="permissions-user" @key="data.Users" @bind:get="_selectedUserId" @bind:set="SelectLabUser" disabled="@PermissionsLocked">
+                    @foreach (var user in data.Users)
+                    {
+                        <option value="@user.Id" @key="user.Id">@user.Name@(!user.Active ? " · Desactivada" : "")</option>
+                    }
+                </select>
+            }
+            else
+            {
+                <h3>@selected.Name</h3>
+            }
+            <div class="users-account-status">
+                <span class="subtle">@selected.Role</span>
+                <span class="state-pill users-state @(selected.Active ? "positive" : "neutral")">@(selected.Active ? "Activa" : "Desactivada")</span>
+                @if (!CanEditPermissions) { <span class="subtle">Solo lectura</span> }
+            </div>
+            @if (CanEditPermissions && !selected.Active)
+            {
+                <div class="actions">
+                    <button type="button" class="primary" disabled="@PermissionsLocked" @onclick="() => BeginAccountAction(LabAccountAction.Reactivate)">Reactivar usuario</button>
+                </div>
+            }
+            <details class="users-account-details" @key="(selected.Id, _accountAction)">
+                <summary class="section-disclosure">Datos de la cuenta</summary>
+                <p class="subtle">Acceso: @selected.Login</p>
+                <p class="subtle users-version">Versión de permisos @selected.Version</p>
+                @if (CanEditPermissions && selected.Active)
+                {
+                    <div class="actions">
+                        <button type="button" class="secondary" disabled="@PermissionsLocked" @onclick="() => BeginAccountAction(LabAccountAction.Edit)">Editar usuario</button>
+                        @if (selected.Role != "Administrador")
+                        {
+                            <button type="button" class="secondary" disabled="@PermissionsLocked" @onclick="() => BeginAccountAction(LabAccountAction.Deactivate)">Desactivar usuario</button>
+                        }
+                    </div>
+                }
+            </details>
+            <fieldset disabled="@(!CanEditPermissions || !selected.Active || PermissionsLocked)">
+                <legend>@(selected.Active ? "Permisos" : "Permisos guardados")</legend>
+                <label class="check"><input id="permission-record" type="checkbox" @bind:get="@(_permissionDraft.CanRecordMovements == true)"
+                       @bind:set="value => _permissionDraft = _permissionDraft with { CanRecordMovements = value }" /> Registrar entradas y salidas</label>
+                <label class="check"><input id="permission-resolve" type="checkbox" @bind:get="_permissionDraft.CanResolve"
+                       @bind:set="value => _permissionDraft = _permissionDraft with { CanResolve = value }" /> Resolver conflictos</label>
+                <label class="check"><input id="permission-request" type="checkbox" @bind:get="_permissionDraft.CanRequestAdjustment"
+                       @bind:set="value => _permissionDraft = _permissionDraft with { CanRequestAdjustment = value }" /> Solicitar ajustes</label>
+                <label class="check"><input id="permission-approve" type="checkbox" @bind:get="_permissionDraft.CanApprove"
+                       @bind:set="value => _permissionDraft = _permissionDraft with { CanApprove = value }" /> Aprobar y rechazar ajustes</label>
+            </fieldset>
+            @if (CanEditPermissions)
+            {
+                <div class="actions">
+                    <button type="button" class="primary" disabled="@(_usersBusy || _accountAction is not null || !selected.Active || (_permissionChange is null && _permissionDraft == selected.Permissions))"
+                            @onclick="SavePermissionsAsync">@(_permissionChange is null ? "Guardar permisos" : "Reintentar cambio")</button>
+                    <button type="button" class="text-button" @onclick="OpenAuditAsync">Ver Auditoría</button>
+                </div>
+            }
+        }
+    </section>;
+
+    private RenderFragment RegisterDecisionForm(AdjustmentRegisterItem item, ReviewIdentity identity) => @<div class="register-decision">
+        @{
+            var request = item.Request;
+            var canCancel = CanCancelAdjustment(identity, request);
+            var canDecide = CanDecideAdjustment(identity, request);
+            var reasonId = $"register-reason-{request.Id:N}";
+            var busy = _savingRegisterDecision || _adjustmentsLoading;
+        }
+        @if (canCancel || canDecide)
+        {
+            <label for="@reasonId">@(canCancel ? "Motivo de la cancelación" : "Motivo de la decisión")</label>
+            <textarea id="@reasonId" maxlength="500" rows="2" value="@_registerReasons.GetValueOrDefault(request.Id)"
+                      disabled="@(busy || _registerDecision is not null)"
+                      @oninput="args => _registerReasons[request.Id] = args.Value?.ToString() ?? string.Empty"></textarea>
+            @if (_registerErrorRequest == request.Id && _registerDecisionError is { } error)
+            {
+                <p class="notice error" role="alert">@error</p>
+            }
+            <div class="actions">
+                @if (_registerDecision is { } decision && decision.Command.RequestId == request.Id)
+                {
+                    <button type="button" class="primary" disabled="@busy" @onclick="() => DecideFromRegisterAsync(item, decision.Action)">
+                        @RetryDecisionLabel(decision.Action)
+                    </button>
+                }
+                else if (canCancel)
+                {
+                    <button type="button" class="secondary" disabled="@(busy || _registerDecision is not null)"
+                            @onclick="() => DecideFromRegisterAsync(item, ReviewAction.CancelAdjustment)">Cancelar solicitud</button>
+                }
+                else
+                {
+                    @if (request.StockRevision is not null)
+                    {
+                        <button type="button" class="primary" disabled="@(busy || _registerDecision is not null)"
+                                @onclick="() => DecideFromRegisterAsync(item, ReviewAction.ApproveAdjustment)">Aprobar y aplicar</button>
+                    }
+                    <button type="button" class="secondary" disabled="@(busy || _registerDecision is not null)"
+                            @onclick="() => DecideFromRegisterAsync(item, ReviewAction.RejectAdjustment)">Rechazar ajuste</button>
+                }
+            </div>
+        }
+        else { <p class="subtle">Las decisiones corresponden al solicitante o a otra persona autorizada, según la acción.</p> }
+    </div>;
+
+    private RenderFragment ReviewHistory(IEnumerable<ReviewEvent> history, string title = "Historial de conciliación", bool compact = false) => @<div class="review-history">
+        <h3>@title</h3>
+        <ol>
+            @foreach (var entry in history)
+            {
+                <li @key="entry.Id">
+                    <strong>@(compact ? AdjustmentEventLabel(entry.Action) : ReviewTitle(entry.Action))</strong>
+                    <p class="subtle">@entry.Actor · @entry.RecordedAt.ToLocalTime().ToString("g", Culture)</p>
+                    <p>@entry.Reason</p>
+                    @if (!compact && entry.Action == ReviewAction.RejectAdjustment && entry.AdjustmentRequestId is { } rejectedRequest)
+                    {
+                        <p class="operation-id">ID de solicitud rechazada @rejectedRequest</p>
+                    }
+                    @if (!compact && entry.Action == ReviewAction.CancelAdjustment && entry.AdjustmentRequestId is { } cancelledRequest)
+                    {
+                        <p class="operation-id">ID de solicitud cancelada @cancelledRequest</p>
+                    }
+                    @if (entry is { PhysicalCount: long, Unit: not null })
+                    {
+                        @if (compact)
+                        {
+                            <details class="review-event-data">
+                                <summary>Datos del movimiento</summary>
+                                @ReviewEventAmounts(entry, includeRequest: false)
+                            </details>
+                        }
+                        else
+                        {
+                            @ReviewEventAmounts(entry)
+                        }
+                    }
+                </li>
+            }
+        </ol>
+    </div>;
+
+    private RenderFragment ReviewEventAmounts(ReviewEvent entry, bool includeRequest = true) => @<text>
+        @if (entry is { PhysicalCount: long count, Unit: { } unit })
+        {
+            <p>Recuento físico registrado <strong>@Quantity(ReviewAmount(count, unit), unit.Symbol)</strong></p>
+            @if (entry.BalanceAtReview is long balance)
+            {
+                <p>Saldo de la API en la revisión <strong>@Quantity(ReviewAmount(balance, unit), unit.Symbol)</strong></p>
+            }
+            @if (entry.AdjustmentDelta is long delta)
+            {
+                <p>@(entry.Action == ReviewAction.ApproveAdjustment ? "Ajuste aplicado" : "Ajuste propuesto") <strong>@AdjustmentQuantity(delta, unit)</strong></p>
+                @if (includeRequest) { <p class="operation-id">ID de solicitud @(entry.AdjustmentRequestId ?? entry.Id)</p> }
+                @if (entry is { AdjustmentMovementId: { } adjustmentId, BalanceAfter: long after })
+                {
+                    <p>Saldo de la API después del ajuste <strong>@Quantity(ReviewAmount(after, unit), unit.Symbol)</strong></p>
+                    <p class="operation-id">Movimiento de ajuste @adjustmentId</p>
+                }
+            }
+        }
+    </text>;
+
+    private RenderFragment Feedback() => @<div class="feedback">
+        <div role="status">@_message</div>
+        @if (_error is not null) { <p class="notice error" role="alert">@_error</p> }
+    </div>;
+}

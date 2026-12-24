@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFrameworks Condition="'$(StockUpWindowsOnly)' != 'true'">net11.0-android;net11.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(StockUpWindowsOnly)' == 'true'">net11.0-windows10.0.19041.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UseMaui>true</UseMaui>
+    <SingleProject>true</SingleProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCssItems>false</EnableDefaultCssItems>
+    <ApplicationTitle>StockUp</ApplicationTitle>
+    <ApplicationId>local.stockup.prototype</ApplicationId>
+    <ApplicationDisplayVersion>0.7</ApplicationDisplayVersion>
+    <ApplicationVersion>7</ApplicationVersion>
+    <Version>0.7.0</Version>
+    <EmbedAssembliesIntoApk Condition="'$(TargetFramework)' == 'net11.0-android'">true</EmbedAssembliesIntoApk>
+    <WindowsPackageType>None</WindowsPackageType>
+    <MauiVersion>11.0.20</MauiVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-android'">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">10.0.17763.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">10.0.17763.0</TargetPlatformMinVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(StockUpAndroidSyncLab)' == 'true' and '$(TargetFramework)' == 'net11.0-android' and '$(Configuration)' == 'Debug'">
+    <ApplicationId>local.stockup.synclab</ApplicationId>
+    <ApplicationTitle>StockUp Pruebas</ApplicationTitle>
+    <DefineConstants>$(DefineConstants);STOCKUP_ANDROID_SYNC_LAB</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <MauiIcon Include="Resources\AppIcon\appicon.svg" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#174FC7" BaseSize="128,128" />
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../backend/StockUp.Contracts/StockUp.Contracts.csproj" />
+    <ProjectReference Include="../../shared/StockUp.Sqlite.Windows/StockUp.Sqlite.Windows.csproj" Condition="'$(TargetFramework)' == 'net11.0-windows10.0.19041.0'" />
+    <Using Include="StockUp.Contracts" />
+    <Using Include="StockUp.Domain" />
+    <Using Include="StockUp.Persistence" />
+  </ItemGroup>
+</Project>

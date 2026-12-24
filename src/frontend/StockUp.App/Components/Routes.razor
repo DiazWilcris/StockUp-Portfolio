@@ -1,0 +1,123 @@
+@using StockUp.App.Components.Pages
+@inject SyncLabSession SyncLab
+@implements IDisposable
+
+@if (!SyncLab.Enabled)
+{
+    <Home />
+}
+else if (!_restoring && !_closing && SyncLab.Identity is { } user)
+{
+    <Home SessionUser="@user.Name" OnSignOut="SignOutAsync" />
+}
+else
+{
+    <main class="session-page appearance-night">
+        <section class="workspace-card session-card" aria-labelledby="session-title">
+            <div class="brand"><span class="brand-icon" aria-hidden="true"><span></span></span><strong>Stock<span>Up</span></strong></div>
+            <h1 id="session-title" tabindex="-1">@(_restoring ? "Abriendo StockUp…" : "Iniciar sesión")</h1>
+            @if (_restoring)
+            {
+                <p class="subtle" role="status">Comprobando la sesión de este dispositivo.</p>
+            }
+            else
+            {
+                <p class="subtle">Usa una cuenta y su credencial de la sesión de prueba actual.</p>
+                @if (_notice is not null) { <p class="notice warning" role="status">@_notice</p> }
+                @if (_error is not null) { <p class="notice error" role="alert">@_error</p> }
+                <form class="session-form" @onsubmit="SignInAsync" @onsubmit:preventDefault>
+                    <label for="session-login">Identificador de acceso</label>
+                    <input id="session-login" maxlength="32" autocomplete="username" @bind="_login" @bind:event="oninput" disabled="@(_signingIn || _closing)" />
+                    <label for="session-credential">Credencial</label>
+                    <input id="session-credential" type="password" maxlength="76" autocomplete="off"
+                           @bind="_credential" @bind:event="oninput" disabled="@(_signingIn || _closing)" />
+                    <button class="primary" type="submit" disabled="@(_signingIn || _closing)">@(_signingIn ? "Iniciando sesión…" : "Entrar")</button>
+                </form>
+            }
+        </section>
+    </main>
+}
+
+@code {
+    private string _login = "";
+    private string _credential = "";
+    private string? _notice;
+    private string? _error;
+    private bool _restoring;
+    private bool _closing;
+    private bool _signingIn;
+
+    protected override async Task OnInitializedAsync()
+    {
+        SyncLab.SessionClosed += OnSessionClosed;
+        if (!SyncLab.Enabled)
+            return;
+        _restoring = true;
+        try { await SyncLab.InitializeSessionAsync(); }
+        catch (LabSessionStorageException error) { _error = error.Message; }
+        catch (ReviewRejectedException error) { _error = error.Message; }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            _error = "No se pudo abrir la sesión automáticamente. Prueba con la credencial de esta sesión.";
+        }
+        finally { _restoring = false; }
+    }
+
+    private async Task SignInAsync()
+    {
+        if (_signingIn || _closing)
+            return;
+        _notice = _error = null;
+        if (string.IsNullOrWhiteSpace(_login) || string.IsNullOrWhiteSpace(_credential))
+        {
+            _error = "Escribe tu identificador y tu credencial.";
+            return;
+        }
+        _signingIn = true;
+        var credential = _credential.Trim();
+        if (credential.Length >= 2 && credential[0] == '"' && credential[^1] == '"')
+            credential = credential[1..^1].Trim();
+        _credential = "";
+        try
+        {
+            await SyncLab.SignInAsync(_login, credential);
+        }
+        catch (ReviewRejectedException error) { _error = error.Message; }
+        catch (LabSessionStorageException error) { _error = error.Message; }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            _error = "No se pudo iniciar sesión. Comprueba la conexión con la API local.";
+        }
+        finally { _signingIn = false; }
+    }
+
+    private async Task SignOutAsync()
+    {
+        if (_closing)
+            return;
+        _closing = true;
+        _notice = _error = null;
+        _login = _credential = "";
+        try
+        {
+            await SyncLab.EndSessionAsync();
+            _notice = "Sesión cerrada.";
+        }
+        catch (LabSessionStorageException error) { _error = error.Message; }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
+        {
+            _notice = "La sesión se cerró en este dispositivo. La API local no confirmó el cierre.";
+        }
+        finally { _closing = false; }
+    }
+
+    private void OnSessionClosed() => _ = InvokeAsync(() =>
+    {
+        _login = _credential = "";
+        _notice = null;
+        _error = "La sesión terminó o la cuenta está desactivada.";
+        StateHasChanged();
+    });
+
+    public void Dispose() => SyncLab.SessionClosed -= OnSessionClosed;
+}

@@ -1,0 +1,11 @@
+﻿<ContentPage xmlns:local="clr-namespace:StockUp.App"
+             xmlns:components="clr-namespace:StockUp.App.Components"
+             x:Class="StockUp.App.MainPage">
+
+    <BlazorWebView x:Name="blazorWebView" HostPage="wwwroot/index.html">
+        <BlazorWebView.RootComponents>
+            <RootComponent Selector="#app" ComponentType="{x:Type components:Routes}" />
+        </BlazorWebView.RootComponents>
+    </BlazorWebView>
+
+</ContentPage>
