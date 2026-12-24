@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/frontend/">
+    <Project Path="src/frontend/StockUp.App/StockUp.App.csproj" />
+  </Folder>
+  <Folder Name="/src/backend/">
+    <Project Path="src/backend/StockUp.Domain/StockUp.Domain.csproj" />
+    <Project Path="src/backend/StockUp.Contracts/StockUp.Contracts.csproj" />
+    <Project Path="src/backend/StockUp.Application/StockUp.Application.csproj" />
+    <Project Path="src/backend/StockUp.Infrastructure/StockUp.Infrastructure.csproj" />
+    <Project Path="src/backend/StockUp.Api/StockUp.Api.csproj" />
+  </Folder>
+  <Folder Name="/src/shared/">
+    <Project Path="src/shared/StockUp.Sqlite.Windows/StockUp.Sqlite.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/StockUp.Checks/StockUp.Checks.csproj" />
+  </Folder>
+</Solution>

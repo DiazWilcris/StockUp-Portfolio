@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationTitle>StockUp · Ensayo de migración</ApplicationTitle>
+    <ApplicationId>local.stockup.migrationprobe</ApplicationId>
+    <ApplicationDisplayVersion>0.2</ApplicationDisplayVersion>
+    <ApplicationVersion>2</ApplicationVersion>
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/backend/StockUp.Contracts/StockUp.Contracts.csproj" />
+    <Compile Include="../../src/frontend/StockUp.App/Infrastructure/**/*.cs" Link="Client/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="../../src/frontend/StockUp.App/Platforms/Android/PlatformDatabase.cs" Link="PlatformDatabase.cs" />
+    <Compile Include="..\StockUp.Checks\MigrationCrashScenario.cs" Link="MigrationCrashScenario.cs" />
+    <Using Include="StockUp.Contracts" />
+    <Using Include="StockUp.Domain" />
+    <Using Include="StockUp.Persistence" />
+  </ItemGroup>
+</Project>

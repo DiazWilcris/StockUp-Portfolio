@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/backend/StockUp.Api/StockUp.Api.csproj" />
+    <Compile Include="../../src/frontend/StockUp.App/Infrastructure/**/*.cs" Link="Client/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Using Include="StockUp.Api" />
+    <Using Include="StockUp.Application" />
+    <Using Include="StockUp.Contracts" />
+    <Using Include="StockUp.Domain" />
+    <Using Include="StockUp.Infrastructure" />
+    <Using Include="StockUp.Persistence" />
+  </ItemGroup>
+</Project>
