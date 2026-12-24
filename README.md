@@ -34,8 +34,8 @@ Con la API inaccesible, el dispositivo guarda una entrada de **1,25 kg de arroz*
 **Requisitos.** Windows x64, .NET SDK 11.0.101 o un parche compatible con [`global.json`](global.json) y la carga de trabajo de .NET MAUI para Windows en Visual Studio 2026. [Instalación de .NET MAUI](https://learn.microsoft.com/es-es/dotnet/maui/get-started/installation?view=net-maui-11.0)
 
 ```powershell
-git clone https://github.com/DiazWilcris/StockUp-Portfolio.git
-cd StockUp-Portfolio
+git clone https://github.com/DiazWilcris/StockUp.git
+cd StockUp
 .\Abrir-StockUp.cmd
 ```
 
